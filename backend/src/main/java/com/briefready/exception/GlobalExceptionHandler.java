@@ -2,6 +2,7 @@ package com.briefready.exception;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
+import com.briefready.service.OtpDeliveryException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -43,9 +44,16 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.UNAUTHORIZED, ex.getMessage(), request, Map.of());
     }
 
-    @ExceptionHandler(EmailAlreadyRegisteredException.class)
-    public ResponseEntity<ApiError> handleEmailAlreadyRegistered(EmailAlreadyRegisteredException ex, HttpServletRequest request) {
-        return buildResponse(HttpStatus.CONFLICT, ex.getMessage(), request, Map.of());
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<ApiError> handleTooManyRequests(TooManyRequestsException ex, HttpServletRequest request) {
+        return buildResponse(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request, Map.of());
+    }
+
+    @ExceptionHandler(OtpDeliveryException.class)
+    public ResponseEntity<ApiError> handleOtpDelivery(OtpDeliveryException ex, HttpServletRequest request) {
+        log.error("Email OTP delivery failed for {}", request.getRequestURI(), ex);
+        return buildResponse(HttpStatus.SERVICE_UNAVAILABLE,
+                "Unable to send a verification email right now. Please try again later.", request, Map.of());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

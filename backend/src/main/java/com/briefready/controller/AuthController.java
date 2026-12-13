@@ -1,8 +1,9 @@
 package com.briefready.controller;
 
-import com.briefready.dto.request.LoginRequest;
-import com.briefready.dto.request.RegisterRequest;
+import com.briefready.dto.request.RequestEmailOtpRequest;
+import com.briefready.dto.request.VerifyEmailOtpRequest;
 import com.briefready.dto.response.AuthResponse;
+import com.briefready.dto.response.OtpRequestResponse;
 import com.briefready.dto.response.UserResponse;
 import com.briefready.exception.AuthenticationFailedException;
 import com.briefready.security.UserPrincipal;
@@ -25,15 +26,15 @@ public class AuthController {
         this.authService = authService;
     }
 
-    @PostMapping("/register")
-    @ResponseStatus(HttpStatus.CREATED)
-    public AuthResponse register(@Valid @RequestBody RegisterRequest request) {
-        return authService.register(request);
+    @PostMapping("/otp/request")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public OtpRequestResponse requestEmailOtp(@Valid @RequestBody RequestEmailOtpRequest request) {
+        return authService.requestEmailOtp(request);
     }
 
-    @PostMapping("/login")
-    public AuthResponse login(@Valid @RequestBody LoginRequest request) {
-        return authService.login(request);
+    @PostMapping("/otp/verify")
+    public AuthResponse verifyEmailOtp(@Valid @RequestBody VerifyEmailOtpRequest request) {
+        return authService.verifyEmailOtp(request);
     }
 
     @GetMapping("/me")

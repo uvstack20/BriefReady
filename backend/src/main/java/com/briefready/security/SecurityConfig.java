@@ -47,7 +47,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/auth/register", "/api/auth/login").permitAll()
+                        .requestMatchers("/api/auth/otp/request", "/api/auth/otp/verify").permitAll()
                         // Stateless preview analysis stays public; nothing is persisted.
                         .requestMatchers(HttpMethod.POST, "/api/analyze").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()

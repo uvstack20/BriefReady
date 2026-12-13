@@ -2,6 +2,7 @@ import * as api from "./api.js";
 
 const shellState = {
   authMode: "login",
+  otpRequested: false,
   user: null
 };
 
@@ -44,8 +45,15 @@ function cacheShellElements() {
   shellEl.authForm = document.getElementById("authForm");
   shellEl.authNameGroup = document.getElementById("authNameGroup");
   shellEl.authNameInput = document.getElementById("authNameInput");
+  shellEl.authEmailGroup = document.getElementById("authEmailGroup");
   shellEl.authEmailInput = document.getElementById("authEmailInput");
-  shellEl.authPasswordInput = document.getElementById("authPasswordInput");
+  shellEl.authOtpGroup = document.getElementById("authOtpGroup");
+  shellEl.authOtpInput = document.getElementById("authOtpInput");
+  shellEl.authOtpMessage = document.getElementById("authOtpMessage");
+  shellEl.authNote = document.getElementById("authNote");
+  shellEl.authOtpActions = document.getElementById("authOtpActions");
+  shellEl.authResendBtn = document.getElementById("authResendBtn");
+  shellEl.authChangeEmailBtn = document.getElementById("authChangeEmailBtn");
   shellEl.authErrorText = document.getElementById("authErrorText");
   shellEl.authSubmitBtn = document.getElementById("authSubmitBtn");
 }
@@ -98,6 +106,10 @@ function bindShellEvents() {
   if (shellEl.authTabLogin) shellEl.authTabLogin.addEventListener("click", () => setAuthMode("login"));
   if (shellEl.authTabSignup) shellEl.authTabSignup.addEventListener("click", () => setAuthMode("signup"));
   if (shellEl.authForm) shellEl.authForm.addEventListener("submit", handleAuthSubmit);
+  if (shellEl.authResendBtn) shellEl.authResendBtn.addEventListener("click", handleResendOtp);
+  if (shellEl.authChangeEmailBtn) {
+    shellEl.authChangeEmailBtn.addEventListener("click", returnToEmailStep);
+  }
 }
 
 function initScrollHeader() {
@@ -218,10 +230,10 @@ function setAuthMode(mode) {
   if (shellEl.authModalTitle) {
     shellEl.authModalTitle.textContent = isSignup ? "Create your BriefReady account" : "Sign in to BriefReady";
   }
-  if (shellEl.authPasswordInput) {
-    shellEl.authPasswordInput.setAttribute("autocomplete", isSignup ? "new-password" : "current-password");
-    shellEl.authPasswordInput.setAttribute("minlength", isSignup ? "8" : "1");
-    shellEl.authPasswordInput.setAttribute("placeholder", isSignup ? "At least 8 characters" : "Your password");
+  if (shellEl.authNote) {
+    shellEl.authNote.textContent = isSignup
+      ? "We'll email you a one-time code to create or access your account."
+      : "We'll email you a one-time code to sign in securely.";
   }
   updateAuthSubmitLabel();
   hideAuthError();
@@ -229,76 +241,133 @@ function setAuthMode(mode) {
 
 function updateAuthSubmitLabel() {
   if (!shellEl.authSubmitBtn) return;
-  shellEl.authSubmitBtn.textContent = shellState.authMode === "signup"
-    ? "Create Account"
-    : "Sign In";
+  if (shellState.otpRequested) {
+    shellEl.authSubmitBtn.textContent = "Verify code";
+    return;
+  }
+  shellEl.authSubmitBtn.textContent = "Send verification code";
 }
 
 async function handleAuthSubmit(event) {
   event.preventDefault();
   hideAuthError();
 
-  const isSignup = shellState.authMode === "signup";
-  const name = shellEl.authNameInput ? shellEl.authNameInput.value.trim() : "";
-  const email = shellEl.authEmailInput ? shellEl.authEmailInput.value.trim() : "";
-  const password = shellEl.authPasswordInput ? shellEl.authPasswordInput.value : "";
+  if (!shellState.otpRequested) {
+    await requestOtp();
+    return;
+  }
 
-  if (isSignup && name.length < 2) {
+  const email = shellEl.authEmailInput.value.trim();
+  const code = shellEl.authOtpInput.value.trim();
+  const displayName = shellState.authMode === "signup" ? shellEl.authNameInput.value.trim() : null;
+  if (shellState.authMode === "signup" && displayName.length < 2) {
     showAuthError("Please enter your full name.");
     shellEl.authNameInput.focus();
     return;
   }
-  if (!email || !email.includes("@")) {
-    showAuthError("Please enter a valid email address.");
-    shellEl.authEmailInput.focus();
-    return;
-  }
-  if (isSignup && password.length < 8) {
-    showAuthError("Password must be at least 8 characters.");
-    shellEl.authPasswordInput.focus();
-    return;
-  }
-  if (!isSignup && password.length < 1) {
-    showAuthError("Please enter your password.");
-    shellEl.authPasswordInput.focus();
+  if (!/^\d{6}$/.test(code)) {
+    showAuthError("Enter the 6-digit code from your email.");
+    shellEl.authOtpInput.focus();
     return;
   }
 
   setAuthBusy(true);
   try {
-    const session = isSignup
-      ? await api.registerAccount(name, email, password)
-      : await api.loginAccount(email, password);
-
+    const session = await api.verifyEmailOtp(email, code, displayName);
     api.setAuthToken(session.token);
     shellState.user = session.user;
     renderAuthState();
     closeAuthModal();
     shellEl.authForm.reset();
+    returnToEmailStep();
     notifySuccess(`Welcome, ${session.user.displayName}. You are signed in.`);
     emitAuthChanged();
   } catch (err) {
-    if (err.status === 401) {
-      showAuthError("Incorrect email or password.");
-    } else {
-      showAuthError(err.message);
-    }
+    showAuthError(err.message);
   } finally {
     setAuthBusy(false);
   }
+}
+
+async function requestOtp() {
+  const email = shellEl.authEmailInput ? shellEl.authEmailInput.value.trim() : "";
+  const displayName = shellEl.authNameInput ? shellEl.authNameInput.value.trim() : "";
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showAuthError("Please enter a valid email address.");
+    shellEl.authEmailInput.focus();
+    return;
+  }
+  if (shellState.authMode === "signup" && displayName.length < 2) {
+    showAuthError("Please enter your full name.");
+    shellEl.authNameInput.focus();
+    return;
+  }
+
+  setAuthBusy(true);
+  try {
+    const result = await api.requestEmailOtp(email);
+    shellState.otpRequested = true;
+    shellEl.authEmailInput.value = email;
+    shellEl.authEmailInput.disabled = true;
+    shellEl.authOtpInput.value = "";
+    shellEl.authOtpGroup.hidden = false;
+    shellEl.authOtpActions.hidden = false;
+    shellEl.authOtpMessage.textContent = `If an account can be created or signed in with ${email}, a verification code has been sent.`;
+    shellEl.authOtpMessage.hidden = false;
+    if (shellEl.authNote) shellEl.authNote.hidden = true;
+    updateAuthSubmitLabel();
+    shellEl.authOtpInput.focus();
+    notifySuccess(result.message);
+  } catch (err) {
+    showAuthError(err.message);
+  } finally {
+    setAuthBusy(false);
+  }
+}
+
+async function handleResendOtp() {
+  hideAuthError();
+  setResendBusy(true);
+  try {
+    await api.requestEmailOtp(shellEl.authEmailInput.value.trim());
+    shellEl.authOtpInput.value = "";
+    shellEl.authOtpInput.focus();
+    hideAuthError();
+    shellEl.authOtpMessage.textContent = "A new verification code has been sent.";
+  } catch (err) {
+    showAuthError(err.message);
+  } finally {
+    setResendBusy(false);
+  }
+}
+
+function returnToEmailStep() {
+  shellState.otpRequested = false;
+  if (shellEl.authEmailInput) shellEl.authEmailInput.disabled = false;
+  if (shellEl.authOtpInput) shellEl.authOtpInput.value = "";
+  if (shellEl.authOtpGroup) shellEl.authOtpGroup.hidden = true;
+  if (shellEl.authOtpActions) shellEl.authOtpActions.hidden = true;
+  if (shellEl.authOtpMessage) shellEl.authOtpMessage.hidden = true;
+  if (shellEl.authNote) shellEl.authNote.hidden = false;
+  hideAuthError();
+  updateAuthSubmitLabel();
 }
 
 function setAuthBusy(busy) {
   if (!shellEl.authSubmitBtn) return;
   if (busy) {
     shellEl.authSubmitBtn.disabled = true;
-    shellEl.authSubmitBtn.textContent = shellState.authMode === "signup"
-      ? "Creating account…"
-      : "Signing in…";
+    shellEl.authSubmitBtn.textContent = shellState.otpRequested ? "Verifying…" : "Sending code…";
   } else {
     shellEl.authSubmitBtn.disabled = false;
     updateAuthSubmitLabel();
   }
+}
+
+function setResendBusy(busy) {
+  if (!shellEl.authResendBtn) return;
+  shellEl.authResendBtn.disabled = busy;
+  shellEl.authResendBtn.textContent = busy ? "Sending…" : "Resend code";
 }
 
 async function restoreAuthSession() {

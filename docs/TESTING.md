@@ -2,16 +2,16 @@
 
 ## 1. Automated suite (`.\mvnw.cmd test`)
 
-Run on Java 17+ against Flyway (`V1__init_schema.sql`, `V2__users_and_auth.sql`), Hibernate `ddl-auto=validate` and H2 in MySQL mode (`MODE=MySQL;DATABASE_TO_LOWER=TRUE`).
+Run on Java 17+ against Flyway (`V1__init_schema.sql` through `V3__email_otp_auth.sql`), Hibernate `ddl-auto=validate` and H2 in MySQL mode (`MODE=MySQL;DATABASE_TO_LOWER=TRUE`). Integration tests mock the SMTP sender.
 
 | Test class | Scope | Cases | Result |
 |---|---|---:|---|
 | `com.briefready.analysis.RequestAnalyzerTest` | Analyzer unit tests, quote offsets, extractors, brief/checklist composition | 21 | Passed |
 | `com.briefready.controller.ProjectControllerWebMvcTest` | `@WebMvcTest` + MockMvc for REST endpoints and `ApiError` | 9 | Passed |
-| `com.briefready.AuthIntegrationTest` | Register, login, logout, `/me`, duplicate email, wrong password, 401s, per-user isolation, public preview | 6 | Passed |
+| `com.briefready.AuthIntegrationTest` | OTP account creation and sign-in, expiry, single-use codes, delivery failure, resend/attempt limits, logout, `/me`, 401s, per-user isolation, public preview | 8 | Passed |
 | `com.briefready.BriefReadyIntegrationTest` | Full lifecycle with a real bearer token: create → get → edit brief v2 → deliverable toggle/add → answer question → reanalyze v3 → export → delete → 404 | 1 | Passed |
 | `com.briefready.BriefReadyApplicationTests` | Spring context + Flyway + Hibernate validation | 1 | Passed |
-| **Total** | | **38** | **38 / 38 passed** |
+| **Total** | | **40** | **40 / 40 passed** |
 
 ### Analyzer scenarios covered
 
@@ -32,15 +32,14 @@ Run on Java 17+ against Flyway (`V1__init_schema.sql`, `V2__users_and_auth.sql`)
 
 ### Auth and ownership scenarios covered
 
-1. Register returns `201`, a token and the user profile.
-2. `/api/auth/me` works with `Bearer <token>`.
-3. Logout revokes the token; the same token then gets `401`.
-4. Login works after logout and issues a new token.
-5. Duplicate email (case-insensitive) returns `409` with a friendly message.
-6. Wrong password returns `401` with a generic message that does not reveal whether the email exists.
-7. `GET/POST/DELETE /api/projects` without a token return `401`.
-8. `POST /api/analyze` remains public and returns no `projectId`.
-9. User A's project is invisible to User B: `GET` returns `404` and B's list is empty; A's list still contains it.
+1. OTP request sends a code without revealing whether an account exists.
+2. A verified OTP creates a new account and returns a bearer token; existing users can sign in with a new OTP.
+3. OTPs are single-use; five failed attempts invalidate a challenge.
+4. Expired codes are rejected; resend requests inside the cooldown return `429`.
+5. `/api/auth/me` works with `Bearer <token>`; logout revokes the token and subsequent requests return `401`.
+6. `GET/POST/DELETE /api/projects` without a token return `401`.
+7. `POST /api/analyze` remains public and returns no `projectId`.
+8. User A's project is invisible to User B: `GET` returns `404` and B's list is empty; A's list still contains it.
 
 ## 2. Live verification performed
 
@@ -55,8 +54,8 @@ Frontend served on port 5500 for development and also verified from the packaged
 
 ### API
 
-- `POST /api/auth/register` → `201`, 43-character token, BCrypt user persisted.
-- `GET /api/auth/me` → `200` with the registered email.
+- `POST /api/auth/otp/request` → `202`; SMTP delivers a one-time code.
+- `POST /api/auth/otp/verify` → `200` with a 43-character bearer token and verified user profile.
 - `POST /api/projects` with `{"projectName":"Smoke Site","originalRequest":"Build a modern website quickly with a contact form"}` → `201`, brief v1, 12 requirement items, 2 vague terms.
 - `GET /api/projects` → `200`, `totalElements: 1`.
 - Logout → `204`; subsequent `/api/auth/me` → `401`.

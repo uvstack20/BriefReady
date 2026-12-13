@@ -307,27 +307,32 @@
 
       <div class="modal-tabs" role="tablist">
         <button type="button" id="authTabLogin" class="modal-tab is-active" role="tab"
-          aria-selected="true">Login</button>
-        <button type="button" id="authTabSignup" class="modal-tab" role="tab" aria-selected="false">Sign Up</button>
+          aria-selected="true">Sign In</button>
+        <button type="button" id="authTabSignup" class="modal-tab" role="tab" aria-selected="false">Create Account</button>
       </div>
 
       <form id="authForm" class="modal-form" novalidate>
         <div id="authNameGroup" class="field-group" hidden>
           <label for="authNameInput">Full name</label>
-          <input id="authNameInput" type="text" maxlength="80" autocomplete="name" placeholder="e.g., Alex Morgan">
+          <input id="authNameInput" type="text" maxlength="120" autocomplete="name" placeholder="e.g., Alex Morgan">
         </div>
-        <div class="field-group">
+        <div id="authEmailGroup" class="field-group">
           <label for="authEmailInput">Work email</label>
           <input id="authEmailInput" type="email" required autocomplete="email" placeholder="alex@studio.com">
         </div>
-        <div class="field-group">
-          <label for="authPasswordInput">Password</label>
-          <input id="authPasswordInput" type="password" minlength="8" required autocomplete="current-password"
-            placeholder="At least 8 characters">
+        <div id="authOtpGroup" class="field-group" hidden>
+          <label for="authOtpInput">6-digit verification code</label>
+          <input id="authOtpInput" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required
+            autocomplete="one-time-code" placeholder="Enter your code">
         </div>
+        <p id="authOtpMessage" class="muted auth-note" hidden></p>
         <p id="authErrorText" class="field-error" role="alert" hidden></p>
-        <p class="muted auth-note">Passwords are hashed with BCrypt and each project is private to your account.</p>
-        <button type="submit" id="authSubmitBtn" class="btn btn-primary btn-full">Sign In</button>
+        <p id="authNote" class="muted auth-note">We'll email you a one-time code to sign in securely.</p>
+        <button type="submit" id="authSubmitBtn" class="btn btn-primary btn-full">Send verification code</button>
+        <div id="authOtpActions" class="auth-otp-actions" hidden>
+          <button type="button" id="authResendBtn" class="btn btn-ghost btn-sm">Resend code</button>
+          <button type="button" id="authChangeEmailBtn" class="btn btn-ghost btn-sm">Use a different email</button>
+        </div>
       </form>
     </div>
   </div>
