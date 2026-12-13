@@ -1884,17 +1884,6 @@ select:focus {
   margin: 0 0 14px;
 }
 
-.auth-otp-actions {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.auth-otp-actions[hidden] {
-  display: none;
-}
-
 .toast-container {
   position: fixed;
   right: 22px;

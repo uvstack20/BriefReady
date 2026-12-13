@@ -1,17 +1,14 @@
 package com.briefready.service;
 
-import com.briefready.dto.request.RequestEmailOtpRequest;
-import com.briefready.dto.request.VerifyEmailOtpRequest;
+import com.briefready.dto.request.LoginRequest;
+import com.briefready.dto.request.RegisterRequest;
 import com.briefready.dto.response.AuthResponse;
-import com.briefready.dto.response.OtpRequestResponse;
 import com.briefready.dto.response.UserResponse;
 import com.briefready.entity.AuthToken;
-import com.briefready.entity.EmailOtpChallenge;
 import com.briefready.entity.User;
 import com.briefready.exception.AuthenticationFailedException;
-import com.briefready.exception.TooManyRequestsException;
+import com.briefready.exception.EmailAlreadyRegisteredException;
 import com.briefready.repository.AuthTokenRepository;
-import com.briefready.repository.EmailOtpChallengeRepository;
 import com.briefready.repository.UserRepository;
 import com.briefready.security.UserPrincipal;
 import org.springframework.beans.factory.annotation.Value;
@@ -35,111 +32,48 @@ public class AuthService {
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int TOKEN_BYTES = 32;
-    private static final int OTP_BOUND = 1_000_000;
-    private static final String OTP_REQUEST_MESSAGE = "If an account can be created or signed in with this email, a verification code has been sent.";
-    private static final String OTP_INVALID_MESSAGE = "The verification code is invalid or expired. Request a new code and try again.";
 
     private final UserRepository userRepository;
     private final AuthTokenRepository authTokenRepository;
-    private final EmailOtpChallengeRepository otpChallengeRepository;
     private final PasswordEncoder passwordEncoder;
-    private final OtpEmailSender otpEmailSender;
     private final Duration tokenTtl;
-    private final Duration otpTtl;
-    private final Duration otpResendDelay;
-    private final Duration otpRateWindow = Duration.ofHours(1);
-    private final int otpMaxAttempts;
-    private final int otpMaxSendsPerHour;
 
     public AuthService(
             UserRepository userRepository,
             AuthTokenRepository authTokenRepository,
-            EmailOtpChallengeRepository otpChallengeRepository,
             PasswordEncoder passwordEncoder,
-            OtpEmailSender otpEmailSender,
-            @Value("${app.auth.token-ttl-days:30}") long tokenTtlDays,
-            @Value("${app.auth.otp-ttl-minutes:5}") long otpTtlMinutes,
-            @Value("${app.auth.otp-resend-seconds:60}") long otpResendSeconds,
-            @Value("${app.auth.otp-max-attempts:5}") int otpMaxAttempts,
-            @Value("${app.auth.otp-max-sends-per-hour:5}") int otpMaxSendsPerHour
+            @Value("${app.auth.token-ttl-days:30}") long tokenTtlDays
     ) {
         this.userRepository = userRepository;
         this.authTokenRepository = authTokenRepository;
-        this.otpChallengeRepository = otpChallengeRepository;
         this.passwordEncoder = passwordEncoder;
-        this.otpEmailSender = otpEmailSender;
         this.tokenTtl = Duration.ofDays(Math.max(1, tokenTtlDays));
-        this.otpTtl = Duration.ofMinutes(Math.max(1, otpTtlMinutes));
-        this.otpResendDelay = Duration.ofSeconds(Math.max(1, otpResendSeconds));
-        this.otpMaxAttempts = Math.max(1, otpMaxAttempts);
-        this.otpMaxSendsPerHour = Math.max(1, otpMaxSendsPerHour);
     }
 
     @Transactional
-    public OtpRequestResponse requestEmailOtp(RequestEmailOtpRequest request) {
+    public AuthResponse register(RegisterRequest request) {
         String email = normalizeEmail(request.email());
-        Instant now = Instant.now();
-        otpChallengeRepository.deleteByRateWindowStartedAtBefore(now.minus(otpRateWindow));
-        EmailOtpChallenge challenge = otpChallengeRepository.findByEmailForUpdate(email)
-                .orElseGet(() -> newChallenge(email, now));
-
-        if (challenge.getId() != null) {
-            if (challenge.getRateWindowStartedAt().plus(otpRateWindow).isBefore(now)) {
-                challenge.setRateWindowStartedAt(now);
-                challenge.setSendCount(0);
-            }
-            if (challenge.getSendCount() >= otpMaxSendsPerHour) {
-                throw new TooManyRequestsException(
-                        "Too many verification codes were requested. Try again later.");
-            }
-            if (challenge.getLastSentAt().plus(otpResendDelay).isAfter(now)) {
-                throw new TooManyRequestsException(
-                        "Please wait before requesting another verification code.");
-            }
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            throw new EmailAlreadyRegisteredException("An account with this email already exists. Try signing in instead.");
         }
 
-        String code = String.format(Locale.ROOT, "%06d", SECURE_RANDOM.nextInt(OTP_BOUND));
-        challenge.setCodeHash(passwordEncoder.encode(code));
-        challenge.setCreatedAt(now);
-        challenge.setExpiresAt(now.plus(otpTtl));
-        challenge.setLastSentAt(now);
-        challenge.setFailedAttempts(0);
-        challenge.setSendCount(challenge.getSendCount() + 1);
-        otpChallengeRepository.save(challenge);
+        User user = new User();
+        user.setEmail(email);
+        user.setDisplayName(request.displayName().trim());
+        user.setPasswordHash(passwordEncoder.encode(request.password()));
 
-        otpEmailSender.send(email, code);
-        return new OtpRequestResponse(OTP_REQUEST_MESSAGE);
+        User saved = userRepository.save(user);
+        return issueToken(saved);
     }
 
-    @Transactional(noRollbackFor = AuthenticationFailedException.class)
-    public AuthResponse verifyEmailOtp(VerifyEmailOtpRequest request) {
-        String email = normalizeEmail(request.email());
-        Instant now = Instant.now();
-        EmailOtpChallenge challenge = otpChallengeRepository.findByEmailForUpdate(email)
-                .orElseThrow(() -> new AuthenticationFailedException(OTP_INVALID_MESSAGE));
+    @Transactional
+    public AuthResponse login(LoginRequest request) {
+        User user = userRepository.findByEmailIgnoreCase(normalizeEmail(request.email()))
+                .orElseThrow(() -> new AuthenticationFailedException("Incorrect email or password."));
 
-        if (!challenge.getExpiresAt().isAfter(now) || challenge.getFailedAttempts() >= otpMaxAttempts) {
-            throw new AuthenticationFailedException(OTP_INVALID_MESSAGE);
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw new AuthenticationFailedException("Incorrect email or password.");
         }
-        if (!passwordEncoder.matches(request.code(), challenge.getCodeHash())) {
-            challenge.setFailedAttempts(challenge.getFailedAttempts() + 1);
-            otpChallengeRepository.save(challenge);
-            throw new AuthenticationFailedException(OTP_INVALID_MESSAGE);
-        }
-
-        User user = userRepository.findByEmailIgnoreCase(email).orElseGet(() -> {
-            String displayName = request.displayName() == null ? "" : request.displayName().trim();
-            if (displayName.length() < 2) {
-                throw new AuthenticationFailedException(
-                        "No account exists for this email. Switch to Create Account to continue.");
-            }
-            User newUser = new User();
-            newUser.setEmail(email);
-            newUser.setDisplayName(displayName);
-            return userRepository.save(newUser);
-        });
-
-        otpChallengeRepository.delete(challenge);
         return issueToken(user);
     }
 
@@ -189,17 +123,6 @@ public class AuthService {
         authTokenRepository.save(token);
 
         return new AuthResponse(rawToken, token.getExpiresAt(), UserResponse.from(user));
-    }
-
-    private static EmailOtpChallenge newChallenge(String email, Instant now) {
-        EmailOtpChallenge challenge = new EmailOtpChallenge();
-        challenge.setEmail(email);
-        challenge.setCreatedAt(now);
-        challenge.setLastSentAt(now);
-        challenge.setRateWindowStartedAt(now);
-        challenge.setSendCount(0);
-        challenge.setFailedAttempts(0);
-        return challenge;
     }
 
     private static String normalizeEmail(String email) {

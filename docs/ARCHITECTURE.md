@@ -5,13 +5,12 @@
 ```mermaid
 flowchart LR
     Browser["Browser (HTML / CSS / Vanilla JS\nServed by Spring Boot at / or on :5500)"] -->|HTTP / JSON + Bearer token| API["Spring Boot REST API\n(Controllers, Security filter chain\n& GlobalExceptionHandler\nPort 8080)"]
-    API --> Auth["AuthService\nrequest / verify OTP / logout\ntoken resolution"]
-    Auth --> Mail["SMTP email provider"]
+    API --> Auth["AuthService\nregister / login / logout\ntoken resolution"]
     API --> Service["Service Layer\n(Project, Brief, Checklist,\nQuestion, Export Services)"]
     Service --> Engine["Rule-Based Analysis Engine\n(RequestAnalyzer, Extractors,\nVagueTermDetector, QuoteLocator,\nBriefComposer, QuestionGenerator)"]
     Service --> Repo["Spring Data JPA\nRepositories"]
     Auth --> Repo
-    Repo --> DB[("MySQL 8+\nusers · email_otp_challenges · auth_tokens · projects\n(Flyway-managed)")]
+    Repo --> DB[("MySQL 8+\nusers · auth_tokens · projects\n(Flyway-managed)")]
 ```
 
 The same `frontend/` directory is copied into the jar by Maven and served at `/static`, so the deployed app is single-origin. Running it on `:5500` is only for frontend development.
@@ -26,21 +25,14 @@ sequenceDiagram
     participant Ctrl as ProjectController / BriefController
     participant Svc as AuthService / ProjectService
     participant Engine as RequestAnalyzer
-    participant Mail as SMTP email provider
     participant DB as MySQL
 
-    User->>FE: Enter email (and name when creating account)
-    FE->>AuthCtrl: POST /api/auth/otp/request
-    AuthCtrl->>Svc: requestEmailOtp()
-    Svc->>DB: Save BCrypt-hashed, expiring OTP challenge
-    Svc->>Mail: Send one-time code over configured SMTP
-    Mail-->>User: Email containing OTP
-    User->>FE: Enter OTP
-    FE->>AuthCtrl: POST /api/auth/otp/verify
-    AuthCtrl->>Svc: verifyEmailOtp()
-    Svc->>DB: Consume challenge; create account if needed; save SHA-256 token hash
+    User->>FE: Create account or sign in
+    FE->>AuthCtrl: POST /api/auth/register | /login
+    AuthCtrl->>Svc: register() / login()
+    Svc->>DB: Insert user (BCrypt hash) + auth_tokens (SHA-256 token hash)
     Svc-->>AuthCtrl: raw token + user
-    AuthCtrl-->>FE: 200 { token, expiresAt, user }
+    AuthCtrl-->>FE: 201/200 { token, expiresAt, user }
     FE->>FE: Store token, show signed-in state
 
     User->>FE: Paste project request & click Generate
@@ -79,17 +71,8 @@ erDiagram
         bigint id PK
         varchar(320) email UK
         varchar(120) display_name
-        varchar(100) password_hash "legacy, nullable"
+        varchar(100) password_hash
         datetime(6) created_at
-    }
-
-    EMAIL_OTP_CHALLENGES {
-        bigint id PK
-        varchar(254) email UK
-        varchar(100) code_hash
-        datetime(6) expires_at
-        int failed_attempts
-        int send_count
     }
 
     AUTH_TOKENS {
@@ -181,11 +164,11 @@ briefready/
 │       │   ├── config/        CorsConfig, PasswordEncoderConfig, JacksonConfig
 │       │   ├── controller/    AnalysisController, AuthController, ProjectController
 │       │   ├── dto/           request/ and response/ records
-│       │   ├── entity/        User, EmailOtpChallenge, AuthToken, Project, RequirementItem, VagueTermFlag, Brief, Deliverable, ClientQuestion
+│       │   ├── entity/        User, AuthToken, Project, RequirementItem, VagueTermFlag, Brief, Deliverable, ClientQuestion
 │       │   ├── enums/         ItemStatus, Category, QuestionStatus, ProjectStatus, DeliverableSource, BriefFieldStatus
-│       │   ├── repository/    UserRepository, EmailOtpChallengeRepository, AuthTokenRepository, ProjectRepository, ...
+│       │   ├── repository/    UserRepository, AuthTokenRepository, ProjectRepository, RequirementItemRepository, VagueTermFlagRepository, BriefRepository, DeliverableRepository, ClientQuestionRepository
 │       │   ├── security/      SecurityConfig, TokenAuthenticationFilter, UserPrincipal, CurrentUser
-│       │   ├── service/       AuthService, OtpEmailSender, ProjectService, BriefService, ChecklistService, QuestionService, ExportService
+│       │   ├── service/       AuthService, ProjectService, BriefService, ChecklistService, QuestionService, ExportService
 │       │   ├── analysis/      RequestAnalyzer, TextNormalizer, SentenceSplitter, QuoteLocator,
 │       │   │                  VagueTermDetector, GapDetector, QuestionGenerator, BriefComposer,
 │       │   │                  extractors/ (ProjectTypeExtractor, PageCountExtractor, FeatureExtractor,
@@ -195,14 +178,13 @@ briefready/
 │       │   │                               AcceptanceCriteriaExtractor)
 │       │   ├── mapper/        ReviewMapper
 │       │   └── exception/     ApiError, ResourceNotFoundException, InvalidRequestException, AuthenticationFailedException,
-│       │                      TooManyRequestsException, GlobalExceptionHandler
+│       │                      EmailAlreadyRegisteredException, GlobalExceptionHandler
 │       └── main/resources/
 │           ├── application.properties
 │           ├── application-demo.properties
 │           ├── application-dev.properties
 │           ├── db/migration/V1__init_schema.sql
 │           ├── db/migration/V2__users_and_auth.sql
-│           ├── db/migration/V3__email_otp_auth.sql
 │           └── analysis/vague-terms.json
 ├── frontend/
 │   ├── index.html, features.html, how-it-works.html, workspace.html, about.html
@@ -219,8 +201,8 @@ briefready/
 
 | Method | Path | Purpose | Success |
 |---|---|---|---|
-| `POST` | `/api/auth/otp/request` | Send a verification code to an email | `202` + generic message |
-| `POST` | `/api/auth/otp/verify` | Verify a code, create account if needed, and issue a bearer token | `200` + `AuthResponse` |
+| `POST` | `/api/auth/register` | Create an account and issue a bearer token | `201` + `AuthResponse` |
+| `POST` | `/api/auth/login` | Sign in and issue a bearer token | `200` + `AuthResponse` |
 | `GET` | `/api/auth/me` | Current user (auth required) | `200` + `UserResponse` |
 | `POST` | `/api/auth/logout` | Revoke the presented token | `204` |
 | `POST` | `/api/analyze` | Analyse without saving (public preview) | `200` + `ReviewResponse` |
@@ -244,12 +226,11 @@ All `/api/projects/**` routes require `Authorization: Bearer <token>` and are sc
 
 - **Single source of truth for the UI (`frontend/`):** Maven copies the directory into the jar under `static`, so the deployed site is same-origin and there is no duplicated HTML/CSS/JS. The old `backend/src/main/resources/static` copy was removed.
 - **Opaque bearer tokens instead of JWT:** Tokens are 32 random bytes, returned once and stored as SHA-256 hashes. Logout revokes immediately, expiry is enforced server-side, and there is no signing-key management. The trade-off is one database lookup per authenticated request.
-- **Email OTP authentication:** Codes are cryptographically random, BCrypt-hashed at rest, single-use, expire after five minutes, and are protected by per-email send and verification-attempt limits. SMTP credentials are supplied through environment variables; no code is returned by the API.
 - **Stateless Spring Security filter chain:** No server session; CSRF is disabled because no cookie is used. `/api/projects/**` is authenticated, while preview analysis and auth endpoints stay public.
 - **Ownership at the query layer:** `ProjectRepository` exposes `findByOwner_Id…` and `findByIdAndOwner_Id`, so another user's project resolves to `404` rather than leaking existence via `403`.
 - **Rule-based, deterministic analysis engine (no third-party AI APIs):** Honours the "no integrations required" constraint, requires zero API keys, runs deterministically offline, and guarantees every `CONFIRMED` and `UNCLEAR` statement can be traced back to an exact character offset in the original request.
 - **DTOs (Java records) instead of JPA entities on the API boundary:** Prevents lazy-loading crashes (`open-in-view=false`), avoids bidirectional JSON recursion, and decouples persistence schema changes from the REST contract.
-- **Flyway migrations + `ddl-auto=validate` instead of `ddl-auto=update`:** Ensures reproducible, version-controlled DDL across local MySQL, test H2, and future environments. `V3__email_otp_auth.sql` adds OTP challenges and makes the legacy password column nullable without losing existing accounts or projects.
+- **Flyway migrations + `ddl-auto=validate` instead of `ddl-auto=update`:** Ensures reproducible, version-controlled DDL across local MySQL, test H2, and future environments. `V2__users_and_auth.sql` adds accounts without losing existing project rows.
 - **Character-offset quote verification (`QuoteLocator`):** Every quote is checked with `original.substring(startIndex, endIndex).equals(sourceQuote)` before persistence or serialization, enforcing the non-negotiable rule that assumptions or fabricated quotes are never presented as facts.
 - **Immutable brief versioning:** Saving edits via `PUT /api/projects/{id}/brief` or re-analysing creates a new row in `briefs` with an incremented `version` (`UNIQUE(project_id, version)`), preserving user edits alongside generated drafts.
 - **Zero-setup `demo` profile:** H2 in MySQL mode with a file-backed database lets reviewers run the whole product with only a JDK, while production remains MySQL.

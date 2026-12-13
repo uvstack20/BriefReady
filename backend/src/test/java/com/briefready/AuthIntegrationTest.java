@@ -1,30 +1,18 @@
 package com.briefready;
 
-import com.briefready.entity.EmailOtpChallenge;
-import com.briefready.repository.EmailOtpChallengeRepository;
-import com.briefready.service.OtpDeliveryException;
-import com.briefready.service.OtpEmailSender;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Instant;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -38,152 +26,71 @@ class AuthIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @Autowired
-    private EmailOtpChallengeRepository otpChallengeRepository;
-
-    @MockitoBean
-    private OtpEmailSender otpEmailSender;
-
-    private final AtomicReference<String> deliveredCode = new AtomicReference<>();
-
-    @BeforeEach
-    void captureEmailOtp() {
-        reset(otpEmailSender);
-        doAnswer(invocation -> {
-            deliveredCode.set(invocation.getArgument(1));
-            return null;
-        }).when(otpEmailSender).send(anyString(), anyString());
-    }
-
     @Test
-    void emailOtpCreatesAccountSignsInAndIsSingleUse() throws Exception {
+    void registerLoginMeAndLogoutFlow() throws Exception {
         String email = uniqueEmail();
-        requestOtp(email);
-        String code = deliveredCode.get();
-        assertThat(code).matches("\\d{6}");
-
-        MvcResult verified = mockMvc.perform(post("/api/auth/otp/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"email": "%s", "code": "%s", "displayName": "Ada Lovelace"}
-                                """.formatted(email, code)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.user.email").value(email))
-                .andExpect(jsonPath("$.user.displayName").value("Ada Lovelace"))
-                .andReturn();
-        String token = objectMapper.readTree(verified.getResponse().getContentAsString())
-                .get("token").asText();
+        String token = register(email, "Ada Lovelace");
 
         mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email").value(email))
                 .andExpect(jsonPath("$.displayName").value("Ada Lovelace"));
 
-        mockMvc.perform(post("/api/auth/otp/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"email": "%s", "code": "%s"}
-                                """.formatted(email, code)))
-                .andExpect(status().isUnauthorized());
-
-        requestOtp(email);
-        mockMvc.perform(post("/api/auth/otp/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"email": "%s", "code": "%s"}
-                                """.formatted(email, deliveredCode.get())))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.user.displayName").value("Ada Lovelace"));
-
         mockMvc.perform(post("/api/auth/logout").header("Authorization", "Bearer " + token))
                 .andExpect(status().isNoContent());
+
         mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + token))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401));
-    }
 
-    @Test
-    void otpRequestIsRateLimited() throws Exception {
-        String email = uniqueEmail();
-        requestOtp(email);
-        mockMvc.perform(post("/api/auth/otp/request")
+        mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"email": "%s"}
+                                {"email": "%s", "password": "Password123!"}
                                 """.formatted(email)))
-                .andExpect(status().isTooManyRequests());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.user.email").value(email));
     }
 
     @Test
-    void emailDeliveryFailureDoesNotCreateAnUsableOtpChallenge() throws Exception {
+    void duplicateEmailIsRejectedWithConflict() throws Exception {
         String email = uniqueEmail();
-        doThrow(new OtpDeliveryException("SMTP is unavailable"))
-                .when(otpEmailSender).send(anyString(), anyString());
+        register(email, "First User");
 
-        mockMvc.perform(post("/api/auth/otp/request")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"%s\"}".formatted(email)))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.message").value(
-                        "Unable to send a verification email right now. Please try again later."));
-
-        assertThat(otpChallengeRepository.findByEmail(email)).isEmpty();
-    }
-
-    @Test
-    void failedOtpAttemptsArePersistedAndLimited() throws Exception {
-        String email = uniqueEmail();
-        requestOtp(email);
-        String validCode = deliveredCode.get();
-        String wrongCode = validCode.charAt(0) == '0'
-                ? "1" + validCode.substring(1)
-                : "0" + validCode.substring(1);
-
-        for (int attempt = 0; attempt < 5; attempt++) {
-            mockMvc.perform(post("/api/auth/otp/verify")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"email": "%s", "code": "%s"}
-                                    """.formatted(email, wrongCode)))
-                    .andExpect(status().isUnauthorized())
-                    .andExpect(jsonPath("$.message").value(
-                            "The verification code is invalid or expired. Request a new code and try again."));
-        }
-
-        mockMvc.perform(post("/api/auth/otp/verify")
+        mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"email": "%s", "code": "%s", "displayName": "Grace Hopper"}
-                                """.formatted(email, validCode)))
+                                {"displayName": "Second User", "email": "%s", "password": "Password123!"}
+                                """.formatted(email.toUpperCase())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409));
+    }
+
+    @Test
+    void wrongPasswordIsRejectedWithoutLeakingDetails() throws Exception {
+        String email = uniqueEmail();
+        register(email, "Grace Hopper");
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email": "%s", "password": "WrongPassword!"}
+                                """.formatted(email)))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.message").value(
-                        "The verification code is invalid or expired. Request a new code and try again."));
-    }
-
-    @Test
-    void expiredOtpCannotAuthenticate() throws Exception {
-        String email = uniqueEmail();
-        requestOtp(email);
-        EmailOtpChallenge challenge = otpChallengeRepository.findByEmail(email).orElseThrow();
-        challenge.setExpiresAt(Instant.now().minusSeconds(1));
-        otpChallengeRepository.save(challenge);
-
-        mockMvc.perform(post("/api/auth/otp/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"email": "%s", "code": "%s", "displayName": "Katherine Johnson"}
-                                """.formatted(email, deliveredCode.get())))
-                .andExpect(status().isUnauthorized());
+                .andExpect(jsonPath("$.message").value("Incorrect email or password."));
     }
 
     @Test
     void protectedProjectEndpointsRequireAuthentication() throws Exception {
         mockMvc.perform(get("/api/projects"))
                 .andExpect(status().isUnauthorized());
+
         mockMvc.perform(post("/api/projects")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"originalRequest\":\"Build a modern website quickly\"}"))
                 .andExpect(status().isUnauthorized());
+
         mockMvc.perform(delete("/api/projects/1"))
                 .andExpect(status().isUnauthorized());
     }
@@ -228,23 +135,15 @@ class AuthIntegrationTest {
         assertThat(bodyA.get("content").get(0).get("id").asLong()).isEqualTo(projectId);
     }
 
-    private void requestOtp(String email) throws Exception {
-        mockMvc.perform(post("/api/auth/otp/request")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"%s\"}".formatted(email)))
-                .andExpect(status().isAccepted());
-    }
-
     private String register(String email, String displayName) throws Exception {
-        requestOtp(email);
-        MvcResult verified = mockMvc.perform(post("/api/auth/otp/verify")
+        MvcResult result = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"email": "%s", "code": "%s", "displayName": "%s"}
-                                """.formatted(email, deliveredCode.get(), displayName)))
-                .andExpect(status().isOk())
+                                {"displayName": "%s", "email": "%s", "password": "Password123!"}
+                                """.formatted(displayName, email)))
+                .andExpect(status().isCreated())
                 .andReturn();
-        return objectMapper.readTree(verified.getResponse().getContentAsString()).get("token").asText();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("token").asText();
     }
 
     private String uniqueEmail() {

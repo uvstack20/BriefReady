@@ -1,6 +1,5 @@
 package com.briefready;
 
-import com.briefready.service.OtpEmailSender;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -8,12 +7,9 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -27,9 +23,6 @@ class BriefReadyIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
-
-    @MockitoBean
-    private OtpEmailSender otpEmailSender;
 
     @Test
     void fullEndToEndLifecycle_persistsAndTransitionsCleanly() throws Exception {
@@ -132,24 +125,16 @@ class BriefReadyIntegrationTest {
     }
 
     private String registerAndGetToken(String email) throws Exception {
-        java.util.concurrent.atomic.AtomicReference<String> deliveredCode = new java.util.concurrent.atomic.AtomicReference<>();
-        doAnswer(invocation -> {
-            deliveredCode.set(invocation.getArgument(1));
-            return null;
-        }).when(otpEmailSender).send(anyString(), anyString());
-
-        mockMvc.perform(post("/api/auth/otp/request")
+        MvcResult result = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"displayName": "Test User", "email": "%s"}
+                                {
+                                  "displayName": "Test User",
+                                  "email": "%s",
+                                  "password": "Password123!"
+                                }
                                 """.formatted(email)))
-                .andExpect(status().isAccepted());
-        MvcResult result = mockMvc.perform(post("/api/auth/otp/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"displayName": "Test User", "email": "%s", "code": "%s"}
-                                """.formatted(email, deliveredCode.get())))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString()).get("token").asText();
     }

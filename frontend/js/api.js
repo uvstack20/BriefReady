@@ -108,17 +108,17 @@ export async function checkHealth() {
 
 /* --------------------------- Auth --------------------------- */
 
-export function requestEmailOtp(email) {
-  return request("/auth/otp/request", {
+export function registerAccount(displayName, email, password) {
+  return request("/auth/register", {
     method: "POST",
-    body: JSON.stringify({ email })
+    body: JSON.stringify({ displayName, email, password })
   });
 }
 
-export function verifyEmailOtp(email, code, displayName = null) {
-  return request("/auth/otp/verify", {
+export function loginAccount(email, password) {
+  return request("/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email, code, displayName })
+    body: JSON.stringify({ email, password })
   });
 }
 
